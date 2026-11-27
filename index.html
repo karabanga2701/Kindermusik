@@ -73,11 +73,51 @@ let data = load();
 function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY));
-    if (d && Array.isArray(d.lists)) { if (!d.pw) d.pw = "12345"; return d; }
+    if (d && Array.isArray(d.lists)) { if (!d.pw && !d.pwh) d.pw = "12345"; return d; }
   } catch (e) {}
   return { pw: "12345", lists: [] };
 }
-function save() { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} }
+function save() { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} push(); }
+
+/* ---------- Synchronisation über GitHub (data.json im Repository) ---------- */
+const TOKEN_KEY = "kinderMusikToken";
+const REPO = { owner: location.hostname.split(".")[0], name: location.pathname.split("/")[1] };
+const API = "https://api.github.com/repos/" + REPO.owner + "/" + REPO.name + "/contents/data.json";
+function token() { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
+function setStatus(t) { const s = $("sync"); if (s) s.textContent = t; }
+async function sha(s) {
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, "0")).join("");
+}
+async function pull() {
+  try {
+    const r = await fetch(API + "?t=" + Date.now(), { headers: { Accept: "application/vnd.github.raw+json" }, cache: "no-store" });
+    if (!r.ok) return false;
+    const d = await r.json();
+    if (d && Array.isArray(d.lists)) {
+      data = d;
+      try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {}
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+let pushing = Promise.resolve();
+function push() {
+  if (!token()) return;
+  pushing = pushing.then(async () => {
+    try {
+      const h = { Authorization: "Bearer " + token(), Accept: "application/vnd.github+json" };
+      let sh;
+      const g = await fetch(API + "?t=" + Date.now(), { headers: h, cache: "no-store" });
+      if (g.ok) sh = (await g.json()).sha;
+      const body = { message: "Musik aktualisiert", content: btoa(unescape(encodeURIComponent(JSON.stringify(data)))) };
+      if (sh) body.sha = sh;
+      const p = await fetch(API, { method: "PUT", headers: h, body: JSON.stringify(body) });
+      setStatus(p.ok ? "✅ Gespeichert und synchronisiert" : "⚠️ Sync fehlgeschlagen (Token prüfen)");
+    } catch (e) { setStatus("⚠️ Keine Verbindung"); }
+  });
+}
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function $(id) { return document.getElementById(id); }
 
@@ -131,18 +171,23 @@ function askPassword() {
     '<button class="btn" onclick="checkPw()">OK</button><button class="btn sec" onclick="closeModal()">Abbrechen</button>');
   setTimeout(() => $("pwin") && $("pwin").focus(), 50);
 }
-function checkPw() {
-  if ($("pwin").value === data.pw) adminMenu();
-  else $("err").textContent = "Falsches Passwort";
+async function checkPw() {
+  const v = $("pwin").value;
+  const ok = data.pwh ? (await sha(v)) === data.pwh : v === (data.pw || "12345");
+  if (!ok) { $("err").textContent = "Falsches Passwort"; return; }
+  await pull();
+  adminMenu();
 }
 
 /* ---------- Verwaltung ---------- */
 function adminMenu() {
   showModal('<h2>Neue Musik</h2>' +
+    '<div id="sync" class="hint">' + (token() ? "✅ Mit GitHub verbunden" : "⚠️ Nicht verbunden: Änderungen werden nicht geteilt") + '</div>' +
     '<button class="btn full" onclick="formPlaylist()">📁 Playlist hinzufügen</button>' +
     '<button class="btn full" onclick="formSong()">🎵 Lied hinzufügen</button>' +
     '<button class="btn full sec" onclick="manage()">🗑 Verwalten / Löschen</button>' +
     '<button class="btn full sec" onclick="formPw()">🔑 Passwort ändern</button>' +
+    '<button class="btn full sec" onclick="formToken()">🔗 Mit GitHub verbinden</button>' +
     '<button class="btn full sec" onclick="backup()">💾 Sicherung</button>' +
     '<button class="btn full sec" onclick="closeModal()">Schließen</button>');
 }
@@ -220,7 +265,7 @@ function formPw() {
 function savePw() {
   const v = $("f_pw").value.trim();
   if (v.length < 4) { $("err").textContent = "Mindestens 4 Zeichen."; return; }
-  data.pw = v; save(); adminMenu();
+  sha(v).then(h => { data.pwh = h; delete data.pw; save(); adminMenu(); });
 }
 
 function backup() {
@@ -235,12 +280,23 @@ function restore() {
   try {
     const d = JSON.parse($("f_imp").value);
     if (!d || !Array.isArray(d.lists)) throw 0;
-    data = d; if (!data.pw) data.pw = "12345";
+    data = d; if (!data.pw && !data.pwh) data.pw = "12345";
     save(); renderHome(); adminMenu();
   } catch (e) { $("err").textContent = "Die Daten sind ungültig."; }
 }
 
+function formToken() {
+  showModal('<h2>🔗 Mit GitHub verbinden</h2><p class="hint">Füge den Zugriffs-Token ein. Er wird nur auf diesem Handy gespeichert.</p>' +
+    '<input id="f_tok" type="password" placeholder="github_pat_…">' +
+    '<button class="btn" onclick="saveToken()">Speichern</button><button class="btn sec" onclick="adminMenu()">Zurück</button>');
+}
+function saveToken() {
+  try { localStorage.setItem(TOKEN_KEY, $("f_tok").value.trim()); } catch (e) {}
+  save(); adminMenu();
+}
+
 renderHome();
+pull().then(ok => { if (ok) renderHome(); });
 </script>
 </body>
 </html>
