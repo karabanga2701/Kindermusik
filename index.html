@@ -114,7 +114,12 @@ function push() {
       const body = { message: "Musik aktualisiert", content: btoa(unescape(encodeURIComponent(JSON.stringify(data)))) };
       if (sh) body.sha = sh;
       const p = await fetch(API, { method: "PUT", headers: h, body: JSON.stringify(body) });
-      setStatus(p.ok ? "✅ Gespeichert und synchronisiert" : "⚠️ Sync fehlgeschlagen (Token prüfen)");
+      if (p.ok) setStatus("✅ Gespeichert und synchronisiert");
+      else {
+        let msg = "";
+        try { msg = (await p.json()).message || ""; } catch (e) {}
+        setStatus("⚠️ Sync fehlgeschlagen. Fehler " + p.status + " bei " + REPO.owner + "/" + REPO.name + ": " + msg);
+      }
     } catch (e) { setStatus("⚠️ Keine Verbindung"); }
   });
 }
@@ -291,7 +296,7 @@ function formToken() {
     '<button class="btn" onclick="saveToken()">Speichern</button><button class="btn sec" onclick="adminMenu()">Zurück</button>');
 }
 function saveToken() {
-  try { localStorage.setItem(TOKEN_KEY, $("f_tok").value.trim()); } catch (e) {}
+  try { localStorage.setItem(TOKEN_KEY, $("f_tok").value.replace(/\s+/g, "")); } catch (e) {}
   save(); adminMenu();
 }
 
