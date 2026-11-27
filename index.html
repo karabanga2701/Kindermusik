@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Meine Musik</title>
+<style>
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; height:100%; background:#fff7e6; color:#2b2b2b;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  h1 { text-align:center; margin:16px 0 8px; font-size:1.6rem; }
+  #grid { display:grid; grid-template-columns:repeat(2,1fr); gap:14px; padding:12px; }
+  .card { border:none; border-radius:22px; padding:18px 8px; font-size:1.15rem; font-weight:700; color:#fff;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; min-height:140px;
+    box-shadow:0 4px 10px rgba(0,0,0,.15); word-break:break-word; }
+  .card .emoji { font-size:3rem; }
+  #empty { text-align:center; padding:30px; color:#777; }
+  #addbtn { display:block; margin:18px auto 30px; border:none; background:#e3dccb; color:#666;
+    border-radius:14px; padding:10px 18px; font-size:.95rem; }
+  #listview { display:none; height:100%; flex-direction:column; }
+  #topbar { display:flex; align-items:center; gap:12px; padding:10px 12px; }
+  #back { border:none; background:#2b2b2b; color:#fff; border-radius:14px; font-size:1.1rem; padding:12px 18px; font-weight:700; }
+  #title { font-size:1.2rem; font-weight:700; }
+  #content { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:0 12px 20px; }
+  #content iframe { width:100%; border:0; border-radius:12px; margin-bottom:10px; display:block; }
+  #overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:10;
+    align-items:center; justify-content:center; padding:14px; }
+  #modal { background:#fff; border-radius:18px; padding:18px; width:100%; max-width:420px; max-height:90%; overflow-y:auto; }
+  #modal h2 { margin:0 0 12px; font-size:1.2rem; }
+  #modal label { display:block; margin:10px 0 4px; font-size:.9rem; font-weight:600; }
+  #modal input, #modal select, #modal textarea { width:100%; padding:11px; font-size:1rem; border:1px solid #bbb; border-radius:10px; }
+  #modal textarea { height:110px; }
+  .btn { border:none; border-radius:12px; padding:12px 16px; font-size:1rem; font-weight:600; margin:6px 6px 0 0; background:#2b2b2b; color:#fff; }
+  .btn.sec { background:#e3dccb; color:#333; }
+  .btn.red { background:#c92a2a; }
+  .btn.full { display:block; width:100%; margin:8px 0 0; }
+  .quick { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .quick button { font-size:1.5rem; border:1px solid #ddd; background:#fafafa; border-radius:10px; padding:4px 8px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid #eee; }
+  .row.sub { padding-left:18px; font-size:.9rem; color:#555; }
+  .row .btn { margin:0; padding:6px 10px; }
+  .err { color:#c92a2a; font-size:.9rem; margin-top:8px; }
+  .hint { font-size:.8rem; color:#777; margin-top:4px; }
+</style>
+</head>
+<body>
+
+<div id="home">
+  <h1>🎵 Meine Musik</h1>
+  <div id="grid"></div>
+  <div id="empty" style="display:none">Noch keine Musik vorhanden.<br>Unten über „Neue Musik" hinzufügen.</div>
+  <button id="addbtn" onclick="askPassword()">➕ Neue Musik</button>
+</div>
+
+<div id="listview">
+  <div id="topbar">
+    <button id="back" onclick="goHome()">⬅ Zurück</button>
+    <div id="title"></div>
+  </div>
+  <div id="content"></div>
+</div>
+
+<div id="overlay"><div id="modal"></div></div>
+
+<script>
+const COLORS = ["#5b6bc0","#e8590c","#2f9e44","#c2255c","#0b7285","#9c36b5","#e67700","#1971c2"];
+const EMOJIS = ["🌙","🎉","🚗","🌈","🐻","🦁","🚒","🧚","🎸","🎄","🏰","⭐","🐶","🚀","💃","😴"];
+const ALLOW = "autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture";
+const KEY = "kinderMusikDaten";
+
+let data = load();
+
+function load() {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY));
+    if (d && Array.isArray(d.lists)) { if (!d.pw) d.pw = "12345"; return d; }
+  } catch (e) {}
+  return { pw: "12345", lists: [] };
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} }
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function $(id) { return document.getElementById(id); }
+
+/* ---------- Startseite ---------- */
+function renderHome() {
+  const grid = $("grid");
+  grid.innerHTML = "";
+  data.lists.forEach((l, i) => {
+    const b = document.createElement("button");
+    b.className = "card";
+    b.style.background = l.color;
+    b.innerHTML = '<span class="emoji">' + esc(l.emoji) + '</span><span>' + esc(l.name) + '</span>';
+    b.onclick = () => openList(i);
+    grid.appendChild(b);
+  });
+  $("empty").style.display = data.lists.length ? "none" : "block";
+}
+
+function embed(type, id, h) {
+  return '<iframe src="https://open.spotify.com/embed/' + type + '/' + id +
+    '?utm_source=generator" height="' + h + '" allow="' + ALLOW + '" loading="lazy"></iframe>';
+}
+
+function openList(i) {
+  const l = data.lists[i];
+  let html = "";
+  const hasTracks = l.tracks.length > 0;
+  if (l.base) html += embed(l.base.type, l.base.id, hasTracks ? 380 : Math.max(400, innerHeight - 100));
+  l.tracks.forEach(t => { html += embed("track", t, 80); });
+  if (!html) html = '<p style="text-align:center;color:#777;padding:30px">Diese Liste ist noch leer.</p>';
+  $("title").textContent = l.emoji + " " + l.name;
+  $("content").innerHTML = html;
+  $("content").scrollTop = 0;
+  $("home").style.display = "none";
+  $("listview").style.display = "flex";
+}
+
+function goHome() {
+  $("content").innerHTML = "";   /* stoppt die Wiedergabe der Einbettungen nicht zwingend, daher leeren */
+  $("listview").style.display = "none";
+  $("home").style.display = "block";
+}
+
+/* ---------- Dialog ---------- */
+function showModal(html) { $("modal").innerHTML = html; $("overlay").style.display = "flex"; }
+function closeModal() { $("overlay").style.display = "none"; $("modal").innerHTML = ""; }
+
+function askPassword() {
+  showModal('<h2>🔒 Passwort</h2><input id="pwin" type="password" inputmode="numeric" autocomplete="off">' +
+    '<div id="err" class="err"></div>' +
+    '<button class="btn" onclick="checkPw()">OK</button><button class="btn sec" onclick="closeModal()">Abbrechen</button>');
+  setTimeout(() => $("pwin") && $("pwin").focus(), 50);
+}
+function checkPw() {
+  if ($("pwin").value === data.pw) adminMenu();
+  else $("err").textContent = "Falsches Passwort";
+}
+
+/* ---------- Verwaltung ---------- */
+function adminMenu() {
+  showModal('<h2>Neue Musik</h2>' +
+    '<button class="btn full" onclick="formPlaylist()">📁 Playlist hinzufügen</button>' +
+    '<button class="btn full" onclick="formSong()">🎵 Lied hinzufügen</button>' +
+    '<button class="btn full sec" onclick="manage()">🗑 Verwalten / Löschen</button>' +
+    '<button class="btn full sec" onclick="formPw()">🔑 Passwort ändern</button>' +
+    '<button class="btn full sec" onclick="backup()">💾 Sicherung</button>' +
+    '<button class="btn full sec" onclick="closeModal()">Schließen</button>');
+}
+
+function parseLink(s) {
+  s = (s || "").trim();
+  const m = s.match(/spotify\.com\/(?:intl-[a-z-]+\/)?(track|playlist|album)\/([A-Za-z0-9]+)/) ||
+            s.match(/spotify:(track|playlist|album):([A-Za-z0-9]+)/);
+  return m ? { type: m[1], id: m[2] } : null;
+}
+
+function formPlaylist() {
+  showModal('<h2>📁 Playlist hinzufügen</h2>' +
+    '<label>Spotify-Link (Playlist oder Album)</label><input id="f_link" placeholder="https://open.spotify.com/playlist/…">' +
+    '<div class="hint">Leer lassen = Liste, die du nur aus einzelnen Liedern zusammenstellst.</div>' +
+    '<label>Name</label><input id="f_name">' +
+    '<label>Symbol</label><input id="f_emoji" maxlength="4" value="🎵">' +
+    '<div class="quick">' + EMOJIS.map(e => '<button onclick="$(\'f_emoji\').value=\'' + e + '\'">' + e + '</button>').join("") + '</div>' +
+    '<div id="err" class="err"></div>' +
+    '<button class="btn" onclick="savePlaylist()">Speichern</button><button class="btn sec" onclick="adminMenu()">Zurück</button>');
+}
+function savePlaylist() {
+  const link = $("f_link").value.trim();
+  const name = $("f_name").value.trim();
+  const emoji = $("f_emoji").value.trim() || "🎵";
+  let base = null;
+  if (link) {
+    base = parseLink(link);
+    if (!base || base.type === "track") { $("err").textContent = "Das ist kein Playlist- oder Album-Link."; return; }
+  }
+  if (!name) { $("err").textContent = "Bitte einen Namen eingeben."; return; }
+  data.lists.push({ name, emoji, color: COLORS[data.lists.length % COLORS.length], base, tracks: [] });
+  save(); renderHome(); adminMenu();
+}
+
+function formSong() {
+  if (!data.lists.length) { showModal('<h2>🎵 Lied hinzufügen</h2><p>Lege zuerst eine Playlist an.</p><button class="btn" onclick="adminMenu()">Zurück</button>'); return; }
+  showModal('<h2>🎵 Lied hinzufügen</h2>' +
+    '<label>Spotify-Link zum Lied</label><input id="f_link" placeholder="https://open.spotify.com/track/…">' +
+    '<label>In welche Playlist?</label><select id="f_list">' +
+    data.lists.map((l, i) => '<option value="' + i + '">' + esc(l.emoji + " " + l.name) + '</option>').join("") + '</select>' +
+    '<div id="err" class="err"></div>' +
+    '<button class="btn" onclick="saveSong()">Speichern</button><button class="btn sec" onclick="adminMenu()">Zurück</button>');
+}
+function saveSong() {
+  const p = parseLink($("f_link").value);
+  if (!p || p.type !== "track") { $("err").textContent = "Das ist kein Lied-Link."; return; }
+  const l = data.lists[+$("f_list").value];
+  if (l.tracks.includes(p.id)) { $("err").textContent = "Das Lied ist in dieser Liste schon vorhanden."; return; }
+  l.tracks.push(p.id);
+  save();
+  showModal('<h2>✅ Hinzugefügt</h2><button class="btn" onclick="formSong()">Weiteres Lied</button><button class="btn sec" onclick="adminMenu()">Fertig</button>');
+}
+
+function manage() {
+  let h = '<h2>🗑 Verwalten</h2>';
+  if (!data.lists.length) h += '<p>Noch nichts vorhanden.</p>';
+  data.lists.forEach((l, i) => {
+    h += '<div class="row"><b>' + esc(l.emoji + " " + l.name) + '</b><button class="btn red" onclick="delList(' + i + ')">Liste löschen</button></div>';
+    l.tracks.forEach((t, j) => {
+      h += '<div class="row sub"><span>Lied ' + (j + 1) + ' (' + esc(t.slice(0, 6)) + '…)</span><button class="btn red" onclick="delTrack(' + i + ',' + j + ')">✕</button></div>';
+    });
+  });
+  h += '<button class="btn sec full" onclick="adminMenu()">Zurück</button>';
+  showModal(h);
+}
+function delList(i) { if (confirm("Liste „" + data.lists[i].name + "“ wirklich löschen?")) { data.lists.splice(i, 1); save(); renderHome(); manage(); } }
+function delTrack(i, j) { if (confirm("Lied entfernen?")) { data.lists[i].tracks.splice(j, 1); save(); manage(); } }
+
+function formPw() {
+  showModal('<h2>🔑 Passwort ändern</h2><label>Neues Passwort</label><input id="f_pw" type="text">' +
+    '<div id="err" class="err"></div>' +
+    '<button class="btn" onclick="savePw()">Speichern</button><button class="btn sec" onclick="adminMenu()">Zurück</button>');
+}
+function savePw() {
+  const v = $("f_pw").value.trim();
+  if (v.length < 4) { $("err").textContent = "Mindestens 4 Zeichen."; return; }
+  data.pw = v; save(); adminMenu();
+}
+
+function backup() {
+  showModal('<h2>💾 Sicherung</h2>' +
+    '<label>Deine Daten (kopieren und irgendwo aufbewahren)</label><textarea id="f_json" readonly></textarea>' +
+    '<label>Wiederherstellen: Daten hier einfügen</label><textarea id="f_imp"></textarea>' +
+    '<div id="err" class="err"></div>' +
+    '<button class="btn" onclick="restore()">Wiederherstellen</button><button class="btn sec" onclick="adminMenu()">Zurück</button>');
+  $("f_json").value = JSON.stringify(data);
+}
+function restore() {
+  try {
+    const d = JSON.parse($("f_imp").value);
+    if (!d || !Array.isArray(d.lists)) throw 0;
+    data = d; if (!data.pw) data.pw = "12345";
+    save(); renderHome(); adminMenu();
+  } catch (e) { $("err").textContent = "Die Daten sind ungültig."; }
+}
+
+renderHome();
+</script>
+</body>
+</html>
