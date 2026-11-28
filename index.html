@@ -41,6 +41,16 @@
   .row .btn { margin:0; padding:6px 10px; }
   .err { color:#c92a2a; font-size:.9rem; margin-top:8px; }
   .hint { font-size:.8rem; color:#777; margin-top:4px; }
+  #now { position:fixed; left:0; right:0; bottom:0; display:flex; align-items:center; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px)); background:#2b2b2b; color:#fff; z-index:5; }
+  #now button { border:none; background:#444; color:#fff; border-radius:12px; font-size:1.4rem; padding:8px 14px; }
+  #nowtxt { flex:1; font-size:.9rem; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  #home { padding-bottom:80px; }
+  #content { padding-bottom:90px; }
+  .track { display:flex; flex-direction:column; align-items:flex-start; width:100%; border:none; background:#fff; border-radius:14px; padding:14px; margin-bottom:8px; text-align:left; box-shadow:0 1px 4px rgba(0,0,0,.12); }
+  .track .tn { font-size:1.05rem; font-weight:700; color:#2b2b2b; }
+  .track .ta { font-size:.85rem; color:#666; }
+  .sep { margin:14px 4px 6px; font-weight:700; color:#555; }
+  .msg { text-align:center; color:#777; padding:30px; }
 </style>
 </head>
 <body>
@@ -60,12 +70,13 @@
   <div id="content"></div>
 </div>
 
+<div id="now"><button onclick="ctl('prev')">⏮</button><button onclick="ctl('toggle')">⏯</button><button onclick="ctl('next')">⏭</button><span id="nowtxt"></span></div>
+
 <div id="overlay"><div id="modal"></div></div>
 
 <script>
 const COLORS = ["#5b6bc0","#e8590c","#2f9e44","#c2255c","#0b7285","#9c36b5","#e67700","#1971c2"];
 const EMOJIS = ["🌙","🎉","🚗","🌈","🐻","🦁","🚒","🧚","🎸","🎄","🏰","⭐","🐶","🚀","💃","😴"];
-const ALLOW = "autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture";
 const KEY = "kinderMusikDaten";
 
 let data = load();
@@ -141,27 +152,156 @@ function renderHome() {
   $("empty").style.display = data.lists.length ? "none" : "block";
 }
 
-function embed(type, id, h) {
-  return '<iframe src="https://open.spotify.com/embed/' + type + '/' + id +
-    '?utm_source=generator" height="' + h + '" allow="' + ALLOW + '" loading="lazy"></iframe>';
+/* ---------- Spotify-Anmeldung (PKCE) ---------- */
+const CLIENT_ID = "e712568674954550baebfc20db678620";
+const REDIRECT = "https://karabanga2701.github.io/Kindermusik/";
+const SCOPES = "user-modify-playback-state user-read-playback-state playlist-read-private playlist-read-collaborative";
+const SP = "spMusikAuth";
+const nameCache = {};
+
+function b64url(buf) {
+  return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function auth() { try { return JSON.parse(localStorage.getItem(SP)) || {}; } catch (e) { return {}; } }
+async function spLogin() {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(64)));
+  const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  try { localStorage.setItem("spVerifier", verifier); } catch (e) {}
+  const q = new URLSearchParams({ client_id: CLIENT_ID, response_type: "code", redirect_uri: REDIRECT, scope: SCOPES, code_challenge_method: "S256", code_challenge: challenge });
+  location.href = "https://accounts.spotify.com/authorize?" + q;
+}
+async function tokenReq(params) {
+  try {
+    const r = await fetch("https://accounts.spotify.com/api/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams(Object.assign({ client_id: CLIENT_ID }, params))
+    });
+    if (!r.ok) return false;
+    const d = await r.json();
+    const old = auth();
+    localStorage.setItem(SP, JSON.stringify({ access: d.access_token, refresh: d.refresh_token || old.refresh, exp: Date.now() + (d.expires_in - 60) * 1000 }));
+    return true;
+  } catch (e) { return false; }
+}
+async function spHandleRedirect() {
+  const code = new URLSearchParams(location.search).get("code");
+  if (!code) return;
+  history.replaceState({}, "", REDIRECT);
+  await tokenReq({ grant_type: "authorization_code", code: code, redirect_uri: REDIRECT, code_verifier: localStorage.getItem("spVerifier") || "" });
+}
+async function accessToken() {
+  const a = auth();
+  if (!a.refresh) return null;
+  if (a.access && Date.now() < a.exp) return a.access;
+  return (await tokenReq({ grant_type: "refresh_token", refresh_token: a.refresh })) ? auth().access : null;
+}
+async function api(method, path, body) {
+  const t = await accessToken();
+  if (!t) throw new Error("login");
+  const h = { Authorization: "Bearer " + t };
+  if (body) h["Content-Type"] = "application/json";
+  return fetch("https://api.spotify.com/v1" + path, { method: method, headers: h, body: body ? JSON.stringify(body) : undefined });
 }
 
-function openList(i) {
+/* ---------- Wiedergabe über die Spotify-App ---------- */
+function setNow(t) { $("nowtxt").textContent = t; }
+async function pickDevice() {
+  const r = await api("GET", "/me/player/devices");
+  if (!r.ok) return null;
+  const ds = (await r.json()).devices || [];
+  let want = ""; try { want = localStorage.getItem("spDevice") || ""; } catch (e) {}
+  const d = (want && ds.find(x => x.name === want)) || ds.find(x => x.is_active) || ds.find(x => x.type === "Smartphone") || ds[0];
+  return d ? d.id : null;
+}
+async function play(body, label) {
+  setNow("⏳ " + label);
+  try {
+    const dev = await pickDevice();
+    if (!dev) { setNow("⚠️ Bitte die Spotify-App einmal öffnen"); return; }
+    let r = await api("PUT", "/me/player/play?device_id=" + dev, body);
+    if (r.status === 404) {
+      await api("PUT", "/me/player", { device_ids: [dev], play: false });
+      await new Promise(x => setTimeout(x, 800));
+      r = await api("PUT", "/me/player/play?device_id=" + dev, body);
+    }
+    setNow(r.ok ? "▶️ " + label : "⚠️ Fehler " + r.status);
+  } catch (e) { setNow(e.message === "login" ? "⚠️ Nicht bei Spotify angemeldet" : "⚠️ Keine Verbindung"); }
+}
+async function ctl(a) {
+  try {
+    const dev = await pickDevice();
+    const q = dev ? "?device_id=" + dev : "";
+    if (a === "next") await api("POST", "/me/player/next" + q);
+    else if (a === "prev") await api("POST", "/me/player/previous" + q);
+    else {
+      const s = await api("GET", "/me/player");
+      const d = s.status === 200 ? await s.json() : null;
+      if (d && d.is_playing) await api("PUT", "/me/player/pause" + q);
+      else await api("PUT", "/me/player/play" + q);
+    }
+  } catch (e) { setNow("⚠️ Steuerung nicht möglich"); }
+}
+
+/* ---------- Listen anzeigen ---------- */
+function names(t) { return (t.artists || []).map(a => a.name).join(", "); }
+async function loadBase(b) {
+  const out = [];
+  let url = b.type === "playlist" ? "/playlists/" + b.id + "/items?limit=100" : "/albums/" + b.id + "/tracks?limit=50";
+  while (url && out.length < 300) {
+    let r = await api("GET", url);
+    if (r.status === 404 && url.indexOf("/items") > -1) r = await api("GET", url.replace("/items", "/tracks"));
+    if (!r.ok) throw new Error("Fehler " + r.status);
+    const d = await r.json();
+    (d.items || []).forEach(it => {
+      const t = it.item || it.track || it;
+      if (t && t.uri && t.type !== "episode") out.push({ uri: t.uri, name: t.name, artist: names(t) });
+    });
+    url = d.next ? d.next.replace("https://api.spotify.com/v1", "") : null;
+  }
+  return out;
+}
+async function loadTrack(id) {
+  if (nameCache[id]) return nameCache[id];
+  const r = await api("GET", "/tracks/" + id);
+  if (!r.ok) return { uri: "spotify:track:" + id, name: "Lied (Fehler " + r.status + ")", artist: "" };
+  const t = await r.json();
+  nameCache[id] = { uri: t.uri, name: t.name, artist: names(t) };
+  return nameCache[id];
+}
+function rowBtn(r, fn) {
+  const b = document.createElement("button");
+  b.className = "track";
+  b.innerHTML = '<span class="tn">' + esc(r.name) + '</span><span class="ta">' + esc(r.artist) + '</span>';
+  b.onclick = fn;
+  return b;
+}
+async function openList(i) {
   const l = data.lists[i];
-  let html = "";
-  const hasTracks = l.tracks.length > 0;
-  if (l.base) html += embed(l.base.type, l.base.id, hasTracks ? 380 : Math.max(400, innerHeight - 100));
-  l.tracks.forEach(t => { html += embed("track", t, 80); });
-  if (!html) html = '<p style="text-align:center;color:#777;padding:30px">Diese Liste ist noch leer.</p>';
   $("title").textContent = l.emoji + " " + l.name;
-  $("content").innerHTML = html;
-  $("content").scrollTop = 0;
+  const c = $("content");
+  c.innerHTML = '<p class="msg">Lade …</p>';
   $("home").style.display = "none";
   $("listview").style.display = "flex";
+  try {
+    const baseRows = l.base ? await loadBase(l.base) : [];
+    const own = await Promise.all(l.tracks.map(loadTrack));
+    c.innerHTML = "";
+    if (!baseRows.length && !own.length) { c.innerHTML = '<p class="msg">Diese Liste ist noch leer.</p>'; return; }
+    const ctx = l.base ? "spotify:" + l.base.type + ":" + l.base.id : null;
+    baseRows.forEach(r => c.appendChild(rowBtn(r, () => play({ context_uri: ctx, offset: { uri: r.uri } }, r.name))));
+    if (baseRows.length && own.length) { const h = document.createElement("div"); h.className = "sep"; h.textContent = "Weitere Lieder"; c.appendChild(h); }
+    const uris = own.map(r => r.uri);
+    own.forEach((r, k) => c.appendChild(rowBtn(r, () => play({ uris: uris, offset: { position: k } }, r.name))));
+  } catch (e) {
+    c.innerHTML = '<p class="msg">' + (e.message === "login"
+      ? "Noch nicht bei Spotify angemeldet. Bitte im Menü „Neue Musik“ auf „Mit Spotify verbinden“ tippen."
+      : "Diese Liste kann nicht geladen werden (" + esc(e.message) + "). Bei Playlists funktionieren nur deine eigenen.") + '</p>';
+  }
 }
 
 function goHome() {
-  $("content").innerHTML = "";   /* stoppt die Wiedergabe der Einbettungen nicht zwingend, daher leeren */
+  $("content").innerHTML = "";
   $("listview").style.display = "none";
   $("home").style.display = "block";
 }
@@ -188,10 +328,13 @@ async function checkPw() {
 function adminMenu() {
   showModal('<h2>Neue Musik</h2>' +
     '<div id="sync" class="hint">' + (token() ? "✅ Mit GitHub verbunden" : "⚠️ Nicht verbunden: Änderungen werden nicht geteilt") + '</div>' +
+    '<div class="hint">' + (auth().refresh ? "✅ Mit Spotify verbunden" : "⚠️ Nicht mit Spotify verbunden") + '</div>' +
     '<button class="btn full" onclick="formPlaylist()">📁 Playlist hinzufügen</button>' +
     '<button class="btn full" onclick="formSong()">🎵 Lied hinzufügen</button>' +
     '<button class="btn full sec" onclick="manage()">🗑 Verwalten / Löschen</button>' +
     '<button class="btn full sec" onclick="formPw()">🔑 Passwort ändern</button>' +
+    '<button class="btn full sec" onclick="spLogin()">🎧 Mit Spotify verbinden</button>' +
+    '<button class="btn full sec" onclick="formDevice()">📱 Abspielgerät wählen</button>' +
     '<button class="btn full sec" onclick="formToken()">🔗 Mit GitHub verbinden</button>' +
     '<button class="btn full sec" onclick="backup()">💾 Sicherung</button>' +
     '<button class="btn full sec" onclick="closeModal()">Schließen</button>');
@@ -207,7 +350,7 @@ function parseLink(s) {
 function formPlaylist() {
   showModal('<h2>📁 Playlist hinzufügen</h2>' +
     '<label>Spotify-Link (Playlist oder Album)</label><input id="f_link" placeholder="https://open.spotify.com/playlist/…">' +
-    '<div class="hint">Leer lassen = Liste, die du nur aus einzelnen Liedern zusammenstellst.</div>' +
+    '<div class="hint">Leer lassen = Liste, die du nur aus einzelnen Liedern zusammenstellst. Bei Playlists werden nur deine eigenen angezeigt.</div>' +
     '<label>Name</label><input id="f_name">' +
     '<label>Symbol</label><input id="f_emoji" maxlength="4" value="🎵">' +
     '<div class="quick">' + EMOJIS.map(e => '<button onclick="$(\'f_emoji\').value=\'' + e + '\'">' + e + '</button>').join("") + '</div>' +
@@ -300,8 +443,24 @@ function saveToken() {
   save(); adminMenu();
 }
 
+async function formDevice() {
+  showModal('<h2>📱 Abspielgerät</h2><p class="hint">Auf diesem Gerät soll die Musik laufen. Die Spotify-App muss dort geöffnet sein.</p><div id="devs">Lade …</div><button class="btn sec full" onclick="adminMenu()">Zurück</button>');
+  try {
+    const r = await api("GET", "/me/player/devices");
+    const ds = r.ok ? ((await r.json()).devices || []) : [];
+    $("devs").innerHTML = ds.length ? "" : "Kein Gerät gefunden. Öffne die Spotify-App auf dem Kinder-Handy und versuche es nochmal.";
+    ds.forEach(d => {
+      const b = document.createElement("button");
+      b.className = "btn full";
+      b.textContent = d.name + " (" + d.type + ")";
+      b.onclick = () => { try { localStorage.setItem("spDevice", d.name); } catch (e) {} adminMenu(); };
+      $("devs").appendChild(b);
+    });
+  } catch (e) { $("devs").textContent = "Nicht bei Spotify angemeldet."; }
+}
+
 renderHome();
-pull().then(ok => { if (ok) renderHome(); });
+spHandleRedirect().then(() => pull()).then(ok => { if (ok) renderHome(); });
 </script>
 </body>
 </html>
