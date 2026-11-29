@@ -264,7 +264,10 @@ async function loadBase(b) {
 async function loadTrack(id) {
   if (nameCache[id]) return nameCache[id];
   const r = await api("GET", "/tracks/" + id);
-  if (!r.ok) return { uri: "spotify:track:" + id, name: "Lied (Fehler " + r.status + ")", artist: "" };
+  if (!r.ok) {
+    let m = ""; try { m = (await r.json()).error.message || ""; } catch (e) {}
+    return { uri: "spotify:track:" + id, name: "Lied (Fehler " + r.status + ")", artist: m };
+  }
   const t = await r.json();
   nameCache[id] = { uri: t.uri, name: t.name, artist: names(t) };
   return nameCache[id];
@@ -447,8 +450,13 @@ async function formDevice() {
   showModal('<h2>📱 Abspielgerät</h2><p class="hint">Auf diesem Gerät soll die Musik laufen. Die Spotify-App muss dort geöffnet sein.</p><div id="devs">Lade …</div><button class="btn sec full" onclick="adminMenu()">Zurück</button>');
   try {
     const r = await api("GET", "/me/player/devices");
-    const ds = r.ok ? ((await r.json()).devices || []) : [];
-    $("devs").innerHTML = ds.length ? "" : "Kein Gerät gefunden. Öffne die Spotify-App auf dem Kinder-Handy und versuche es nochmal.";
+    let ds = [], why = "";
+    if (r.ok) ds = (await r.json()).devices || [];
+    else {
+      try { why = (await r.json()).error.message || ""; } catch (e) {}
+      why = " (Fehler " + r.status + (why ? ": " + why : "") + ")";
+    }
+    $("devs").textContent = ds.length ? "" : "Kein Gerät gefunden" + why + ". Öffne die Spotify-App auf dem Kinder-Handy und versuche es nochmal.";
     ds.forEach(d => {
       const b = document.createElement("button");
       b.className = "btn full";
