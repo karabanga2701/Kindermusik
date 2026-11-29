@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Meine Musik</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#2b2b2b">
 <style>
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { margin:0; height:100%; background:#fff7e6; color:#2b2b2b;
@@ -360,6 +362,7 @@ function saveToken() {
 renderHome();
 pull().then(ok => { if (ok) renderHome(); });
 try { if (window.fully && fully.bind) fully.bind("screenOn", "goHome();"); } catch (e) {}
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") goHome(); });
 </script>
 </body>
