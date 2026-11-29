@@ -216,6 +216,7 @@ function goHome() {
   $("content").innerHTML = "";
   $("listview").style.display = "none";
   $("home").style.display = "block";
+  busy = false;
   toast("");
 }
 
@@ -359,6 +360,7 @@ function saveToken() {
 renderHome();
 pull().then(ok => { if (ok) renderHome(); });
 try { if (window.fully && fully.bind) fully.bind("screenOn", "goHome();"); } catch (e) {}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") goHome(); });
 </script>
 </body>
 </html>
