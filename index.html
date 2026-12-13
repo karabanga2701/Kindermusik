@@ -53,13 +53,15 @@
   .track .ta { font-size:.85rem; color:#666; }
   .sep { margin:14px 4px 6px; font-weight:700; color:#555; }
   .msg { text-align:center; color:#777; padding:30px; }
-  #toast { display:none; position:fixed; left:12px; right:12px; bottom:20px; background:#2b2b2b; color:#fff; border-radius:14px; padding:14px; text-align:center; z-index:6; font-size:1.1rem; }
+  #toast { display:none; position:fixed; left:12px; right:12px; bottom:84px; background:#2b2b2b; color:#fff; border-radius:14px; padding:14px; text-align:center; z-index:6; font-size:1.1rem; }
   .track.play { background:#2b2b2b; }
   .track.play .tn { color:#fff; }
   .card.img { padding:0; justify-content:flex-end; overflow:hidden; background-size:cover; background-position:center; aspect-ratio:1/1; }
   .card.img .lbl { width:100%; background:rgba(0,0,0,.6); padding:10px 6px; font-size:1rem; }
   .track.has-img { flex-direction:row; align-items:center; gap:12px; }
   .th { width:60px; height:60px; border-radius:10px; object-fit:cover; flex:none; }
+  #now { justify-content:space-around; }
+  #now button { flex:1; font-size:1.8rem; padding:12px; }
 </style>
 </head>
 <body>
@@ -79,6 +81,7 @@
   <div id="content"></div>
 </div>
 
+<div id="now"><button onclick="step(-1)">⏮</button><button onclick="toggle()">⏯</button><button onclick="step(1)">⏭</button></div>
 <div id="toast"></div>
 
 <div id="overlay"><div id="modal"></div></div>
@@ -210,6 +213,27 @@ function playUri(uri, label) {
 }
 
 /* ---------- Listen anzeigen ---------- */
+let cur = null;
+try { cur = JSON.parse(localStorage.getItem("kmCur")); } catch (e) {}
+function setCur(l, k) { cur = { l: l, k: k }; try { localStorage.setItem("kmCur", JSON.stringify(cur)); } catch (e) {} }
+function remoteBase() { try { return localStorage.getItem("kmRemote") || ""; } catch (e) { return ""; } }
+function remote(cmd) {
+  const b = remoteBase();
+  if (!b) { toast("Fernbedienung ist nicht eingerichtet"); setTimeout(() => toast(""), 2500); return; }
+  fetch(b.replace(/\/?$/, "/") + cmd, { mode: "no-cors" }).catch(() => {});
+}
+function step(d) {
+  const l = cur && data.lists[cur.l];
+  if (l && cur.k >= 0 && l.tracks.length) {
+    let k = cur.k + d;
+    if (k >= l.tracks.length) k = 0;
+    if (k < 0) k = 0;
+    setCur(cur.l, k);
+    playUri("spotify:track:" + l.tracks[k].id, l.tracks[k].name);
+  } else remote(d > 0 ? "km_next" : "km_prev");
+}
+function toggle() { remote("km_playpause"); }
+
 function rowBtn(title, cls, fn, img) {
   const b = document.createElement("button");
   b.className = "track " + cls + (okImg(img) ? " has-img" : "");
@@ -224,9 +248,9 @@ function openList(i) {
   c.innerHTML = "";
   if (l.base) {
     const what = l.base.type === "album" ? "Album" : "Playlist";
-    c.appendChild(rowBtn("▶ Ganzes " + what + " abspielen", "play", () => playUri("spotify:" + l.base.type + ":" + l.base.id, l.name), coverOf(l)));
+    c.appendChild(rowBtn("▶ Ganzes " + what + " abspielen", "play", () => { setCur(i, -1); playUri("spotify:" + l.base.type + ":" + l.base.id, l.name); }, coverOf(l)));
   }
-  l.tracks.forEach(t => c.appendChild(rowBtn(t.name, "", () => playUri("spotify:track:" + t.id, t.name), t.img)));
+  l.tracks.forEach((t, k) => c.appendChild(rowBtn(t.name, "", () => { setCur(i, k); playUri("spotify:track:" + t.id, t.name); }, t.img)));
   if (!l.base && !l.tracks.length) c.innerHTML = '<p class="msg">Diese Liste ist noch leer.</p>';
   $("home").style.display = "none";
   $("listview").style.display = "flex";
@@ -265,6 +289,7 @@ function adminMenu() {
     '<button class="btn full" onclick="formPlaylist()">📁 Playlist hinzufügen</button>' +
     '<button class="btn full" onclick="formSong()">🎵 Lied hinzufügen</button>' +
     '<button class="btn full sec" onclick="refreshImages()">🖼 Bilder laden</button>' +
+    '<button class="btn full sec" onclick="formRemote()">🎛 Fernbedienung einrichten</button>' +
     '<button class="btn full sec" onclick="manage()">🗑 Verwalten / Löschen</button>' +
     '<button class="btn full sec" onclick="formPw()">🔑 Passwort ändern</button>' +
     '<button class="btn full sec" onclick="formToken()">🔗 Mit GitHub verbinden</button>' +
@@ -291,6 +316,16 @@ async function refreshImages() {
   showModal('<h2>🖼 Fertig</h2><p>' + ok + ' Bilder geladen' + (miss ? ', ' + miss + ' nicht gefunden' : '') + '.</p>' +
     (miss ? '<p class="hint">Findet Spotify für einen Eintrag kein Bild, bleibt das Symbol sichtbar.</p>' : '') +
     '<button class="btn" onclick="adminMenu()">Zurück</button>');
+}
+
+function formRemote() {
+  showModal('<h2>🎛 Fernbedienung</h2><p class="hint">Für Pause/Play und für Weiter/Zurück bei ganzen Playlists. Füge die Webhook-Adresse aus MacroDroid ein, bis zum letzten Schrägstrich. Sie wird nur auf diesem Handy gespeichert.</p>' +
+    '<input id="f_rem" placeholder="https://trigger.macrodroid.com/…/" value="' + esc(remoteBase()) + '">' +
+    '<button class="btn" onclick="saveRemote()">Speichern</button><button class="btn sec" onclick="adminMenu()">Zurück</button>');
+}
+function saveRemote() {
+  try { localStorage.setItem("kmRemote", $("f_rem").value.trim()); } catch (e) {}
+  adminMenu();
 }
 
 function parseLink(s) {
@@ -419,6 +454,17 @@ pull().then(ok => { if (ok) renderHome(); });
 try { if (window.fully && fully.bind) fully.bind("screenOn", "goHome();"); } catch (e) {}
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") goHome(); });
+let wakeLock = null;
+async function keepAwake() {
+  try {
+    if ("wakeLock" in navigator && document.visibilityState === "visible" && (!wakeLock || wakeLock.released)) {
+      wakeLock = await navigator.wakeLock.request("screen");
+    }
+  } catch (e) {}
+}
+document.addEventListener("visibilitychange", keepAwake);
+document.addEventListener("click", keepAwake);
+keepAwake();
 let armed = false;
 function arm() { if (!armed) { armed = true; history.pushState({ k: 1 }, "", location.href); } }
 document.addEventListener("click", arm, { once: true });
