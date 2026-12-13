@@ -56,6 +56,10 @@
   #toast { display:none; position:fixed; left:12px; right:12px; bottom:20px; background:#2b2b2b; color:#fff; border-radius:14px; padding:14px; text-align:center; z-index:6; font-size:1.1rem; }
   .track.play { background:#2b2b2b; }
   .track.play .tn { color:#fff; }
+  .card.img { padding:0; justify-content:flex-end; overflow:hidden; background-size:cover; background-position:center; aspect-ratio:1/1; }
+  .card.img .lbl { width:100%; background:rgba(0,0,0,.6); padding:10px 6px; font-size:1rem; }
+  .track.has-img { flex-direction:row; align-items:center; gap:12px; }
+  .th { width:60px; height:60px; border-radius:10px; object-fit:cover; flex:none; }
 </style>
 </head>
 <body>
@@ -143,14 +147,28 @@ function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&
 function $(id) { return document.getElementById(id); }
 
 /* ---------- Startseite ---------- */
+function okImg(u) { return typeof u === "string" && /^https:\/\//.test(u); }
+function coverOf(l) {
+  if (okImg(l.img)) return l.img;
+  const t = (l.tracks || []).find(x => okImg(x.img));
+  return t ? t.img : "";
+}
 function renderHome() {
   const grid = $("grid");
   grid.innerHTML = "";
   data.lists.forEach((l, i) => {
     const b = document.createElement("button");
-    b.className = "card";
-    b.style.background = l.color;
-    b.innerHTML = '<span class="emoji">' + esc(l.emoji) + '</span><span>' + esc(l.name) + '</span>';
+    const img = coverOf(l);
+    if (img) {
+      b.className = "card img";
+      b.style.backgroundColor = l.color;
+      b.style.backgroundImage = 'url("' + encodeURI(img) + '")';
+      b.innerHTML = '<span class="lbl">' + esc(l.name) + '</span>';
+    } else {
+      b.className = "card";
+      b.style.background = l.color;
+      b.innerHTML = '<span class="emoji">' + esc(l.emoji) + '</span><span>' + esc(l.name) + '</span>';
+    }
     b.onclick = () => openList(i);
     grid.appendChild(b);
   });
@@ -192,10 +210,10 @@ function playUri(uri, label) {
 }
 
 /* ---------- Listen anzeigen ---------- */
-function rowBtn(title, cls, fn) {
+function rowBtn(title, cls, fn, img) {
   const b = document.createElement("button");
-  b.className = "track " + cls;
-  b.innerHTML = '<span class="tn">' + esc(title) + '</span>';
+  b.className = "track " + cls + (okImg(img) ? " has-img" : "");
+  b.innerHTML = (okImg(img) ? '<img class="th" alt="" src="' + esc(img) + '">' : "") + '<span class="tn">' + esc(title) + '</span>';
   b.onclick = fn;
   return b;
 }
@@ -206,9 +224,9 @@ function openList(i) {
   c.innerHTML = "";
   if (l.base) {
     const what = l.base.type === "album" ? "Album" : "Playlist";
-    c.appendChild(rowBtn("▶ Ganzes " + what + " abspielen", "play", () => playUri("spotify:" + l.base.type + ":" + l.base.id, l.name)));
+    c.appendChild(rowBtn("▶ Ganzes " + what + " abspielen", "play", () => playUri("spotify:" + l.base.type + ":" + l.base.id, l.name), coverOf(l)));
   }
-  l.tracks.forEach(t => c.appendChild(rowBtn(t.name, "", () => playUri("spotify:track:" + t.id, t.name))));
+  l.tracks.forEach(t => c.appendChild(rowBtn(t.name, "", () => playUri("spotify:track:" + t.id, t.name), t.img)));
   if (!l.base && !l.tracks.length) c.innerHTML = '<p class="msg">Diese Liste ist noch leer.</p>';
   $("home").style.display = "none";
   $("listview").style.display = "flex";
@@ -246,11 +264,33 @@ function adminMenu() {
     '<div id="sync" class="hint">' + (token() ? "✅ Mit GitHub verbunden" : "⚠️ Nicht verbunden: Änderungen werden nicht geteilt") + '</div>' +
     '<button class="btn full" onclick="formPlaylist()">📁 Playlist hinzufügen</button>' +
     '<button class="btn full" onclick="formSong()">🎵 Lied hinzufügen</button>' +
+    '<button class="btn full sec" onclick="refreshImages()">🖼 Bilder laden</button>' +
     '<button class="btn full sec" onclick="manage()">🗑 Verwalten / Löschen</button>' +
     '<button class="btn full sec" onclick="formPw()">🔑 Passwort ändern</button>' +
     '<button class="btn full sec" onclick="formToken()">🔗 Mit GitHub verbinden</button>' +
     '<button class="btn full sec" onclick="backup()">💾 Sicherung</button>' +
     '<button class="btn full sec" onclick="closeModal()">Schließen</button>');
+}
+
+async function refreshImages() {
+  showModal('<h2>🖼 Bilder laden</h2><p>Bitte warten …</p>');
+  let ok = 0, miss = 0;
+  for (const l of data.lists) {
+    if (l.base && !okImg(l.img)) {
+      const m = await fetchMeta(spUrl(l.base));
+      if (m && m.img) { l.img = m.img; ok++; } else miss++;
+    }
+    for (const t of l.tracks) {
+      if (!okImg(t.img)) {
+        const m = await fetchMeta("https://open.spotify.com/track/" + t.id);
+        if (m && m.img) { t.img = m.img; ok++; } else miss++;
+      }
+    }
+  }
+  save(); renderHome();
+  showModal('<h2>🖼 Fertig</h2><p>' + ok + ' Bilder geladen' + (miss ? ', ' + miss + ' nicht gefunden' : '') + '.</p>' +
+    (miss ? '<p class="hint">Findet Spotify für einen Eintrag kein Bild, bleibt das Symbol sichtbar.</p>' : '') +
+    '<button class="btn" onclick="adminMenu()">Zurück</button>');
 }
 
 function parseLink(s) {
@@ -264,23 +304,35 @@ function formPlaylist() {
   showModal('<h2>📁 Playlist hinzufügen</h2>' +
     '<label>Spotify-Link (Playlist oder Album)</label><input id="f_link" placeholder="https://open.spotify.com/playlist/…">' +
     '<div class="hint">Leer lassen = Liste, die du nur aus einzelnen Liedern zusammenstellst. Sie erscheint in der Liste als Knopf „Ganze Playlist abspielen“.</div>' +
-    '<label>Name</label><input id="f_name">' +
+    '<label>Name (leer = Name von Spotify)</label><input id="f_name">' +
     '<label>Symbol</label><input id="f_emoji" maxlength="4" value="🎵">' +
     '<div class="quick">' + EMOJIS.map(e => '<button onclick="$(\'f_emoji\').value=\'' + e + '\'">' + e + '</button>').join("") + '</div>' +
     '<div id="err" class="err"></div>' +
     '<button class="btn" onclick="savePlaylist()">Speichern</button><button class="btn sec" onclick="adminMenu()">Zurück</button>');
 }
-function savePlaylist() {
+function spUrl(p) { return "https://open.spotify.com/" + p.type + "/" + p.id; }
+async function fetchMeta(url) {
+  try {
+    const r = await fetch("https://open.spotify.com/oembed?url=" + encodeURIComponent(url));
+    if (!r.ok) return null;
+    const d = await r.json();
+    return { title: d.title || "", img: d.thumbnail_url || "" };
+  } catch (e) { return null; }
+}
+async function savePlaylist() {
   const link = $("f_link").value.trim();
-  const name = $("f_name").value.trim();
+  let name = $("f_name").value.trim();
   const emoji = $("f_emoji").value.trim() || "🎵";
-  let base = null;
+  let base = null, img = "";
   if (link) {
     base = parseLink(link);
     if (!base || base.type === "track") { $("err").textContent = "Das ist kein Playlist- oder Album-Link."; return; }
+    $("err").textContent = "Lade Bild …";
+    const m = await fetchMeta(spUrl(base));
+    if (m) { img = m.img; if (!name) name = m.title; }
   }
   if (!name) { $("err").textContent = "Bitte einen Namen eingeben."; return; }
-  data.lists.push({ name, emoji, color: COLORS[data.lists.length % COLORS.length], base, tracks: [] });
+  data.lists.push({ name, emoji, color: COLORS[data.lists.length % COLORS.length], base, img, tracks: [] });
   save(); renderHome(); adminMenu();
 }
 
@@ -288,21 +340,24 @@ function formSong() {
   if (!data.lists.length) { showModal('<h2>🎵 Lied hinzufügen</h2><p>Lege zuerst eine Playlist an.</p><button class="btn" onclick="adminMenu()">Zurück</button>'); return; }
   showModal('<h2>🎵 Lied hinzufügen</h2>' +
     '<label>Spotify-Link zum Lied</label><input id="f_link" placeholder="https://open.spotify.com/track/…">' +
-    '<label>Name des Liedes (das sehen die Kinder)</label><input id="f_name">' +
+    '<label>Name des Liedes (leer = Name von Spotify)</label><input id="f_name">' +
     '<label>In welche Playlist?</label><select id="f_list">' +
     data.lists.map((l, i) => '<option value="' + i + '">' + esc(l.emoji + " " + l.name) + '</option>').join("") + '</select>' +
     '<div id="err" class="err"></div>' +
     '<button class="btn" onclick="saveSong()">Speichern</button><button class="btn sec" onclick="adminMenu()">Zurück</button>');
 }
-function saveSong() {
+async function saveSong() {
   const p = parseLink($("f_link").value);
-  const name = $("f_name").value.trim();
+  let name = $("f_name").value.trim();
   if (!p || p.type !== "track") { $("err").textContent = "Das ist kein Lied-Link."; return; }
-  if (!name) { $("err").textContent = "Bitte einen Namen eingeben."; return; }
   const l = data.lists[+$("f_list").value];
   if (l.tracks.some(t => t.id === p.id)) { $("err").textContent = "Das Lied ist in dieser Liste schon vorhanden."; return; }
-  l.tracks.push({ id: p.id, name: name });
-  save();
+  $("err").textContent = "Lade Bild …";
+  const m = await fetchMeta(spUrl(p));
+  if (!name && m) name = m.title;
+  if (!name) { $("err").textContent = "Bitte einen Namen eingeben."; return; }
+  l.tracks.push({ id: p.id, name: name, img: m ? m.img : "" });
+  save(); renderHome();
   showModal('<h2>✅ Hinzugefügt</h2><button class="btn" onclick="formSong()">Weiteres Lied</button><button class="btn sec" onclick="adminMenu()">Fertig</button>');
 }
 
