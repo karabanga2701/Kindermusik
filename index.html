@@ -364,7 +364,9 @@ pull().then(ok => { if (ok) renderHome(); });
 try { if (window.fully && fully.bind) fully.bind("screenOn", "goHome();"); } catch (e) {}
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") goHome(); });
-history.pushState({ k: 1 }, "", location.href);
+let armed = false;
+function arm() { if (!armed) { armed = true; history.pushState({ k: 1 }, "", location.href); } }
+document.addEventListener("click", arm, { once: true });
 window.addEventListener("popstate", () => {
   history.pushState({ k: 1 }, "", location.href);
   if ($("overlay").style.display === "flex") closeModal();
